@@ -384,7 +384,12 @@ const rosterSync = new RosterSync({
   pool: usePostgres ? accountStore.pool : null,
   statePath: path.join(__dirname, 'data', 'roster-sync-state.json')
 });
-app.get('/api/players/data-status', (_req, res) => res.json(rosterSync.status()));
+app.get('/api/players/data-status', (_req, res) => {
+  if (usePostgres || process.env.NBA_ROSTER_SYNC === '1') {
+    rosterSync.refresh().catch(() => {});
+  }
+  res.set('Cache-Control', 'no-store').json(rosterSync.status());
+});
 
 const waitingQueue = [];
 const games = new Map();
