@@ -181,6 +181,18 @@
   wireBrandHome();
   wireViewportHeight();
   wirePresencePing();
+  // A rotating browser-day identifier lets us count approximate daily visitors.
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const key = 'hoopduels_analytics_day';
+    let value = JSON.parse(localStorage.getItem(key) || 'null');
+    if (!value || value.day !== today) {
+      if (!crypto.randomUUID) throw new Error('Secure browser identifier unavailable');
+      value = { day: today, id: crypto.randomUUID() };
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+    fetch('/api/analytics/visit', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({browserDayId:value.id}),keepalive:true}).catch(() => {});
+  } catch (_) { /* Gameplay remains available if browser storage is blocked. */ }
 
   if (!page) return;
 

@@ -6,6 +6,7 @@ const { PlayerStore } = require('./lib/player-store');
 const { AccountStore, normalizeUsername } = require('./lib/account-store');
 const { AccountStorePg } = require('./lib/account-store-pg');
 const { RosterSync } = require('./lib/roster-sync');
+const { Analytics, isAnalyticsOwner } = require('./lib/analytics');
 
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -109,6 +110,8 @@ const accountStore = usePostgres
   : new AccountStore({
     dbPath: path.join(__dirname, 'data', 'accounts.db')
   });
+
+let analytics = usePostgres ? new Analytics(accountStore.pool) : null;
 
 function getBearerToken(req) {
   const header = req.headers.authorization || '';
@@ -296,11 +299,28 @@ app.get('/api/online', (_req, res) => {
   res.json({ online: onlineVisitors.size });
 });
 
+app.post('/api/analytics/visit', authThrottle(120, 60_000, req => req.ip), async (req, res) => {
+  if (!analytics) return res.status(204).end();
+  try { await analytics.visit(req.body && req.body.browserDayId); } catch (_) { console.error('analytics_visit_failed'); }
+  res.status(204).end();
+});
+app.get('/api/analytics/summary', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const owner = process.env.ANALYTICS_OWNER_USER_ID || '';
+  if (!analytics || !/^[1-9][0-9]*$/.test(owner)) return res.status(503).json({error:'Dashboard is not configured.'});
+  try {
+    const user = await accountStore.getUserByToken(getBearerToken(req));
+    if (!isAnalyticsOwner(user, owner)) return res.status(403).json({error:'Not authorized.'});
+    res.json({days:await analytics.summary()});
+  } catch (_) { res.status(503).json({error:'Analytics temporarily unavailable.'}); }
+});
+
 app.get('/api/practice/start', (_req, res) => {
   try {
     const startKey = playerStore.getRandomAllStarKey();
     const startPlayer = playerStore.getName(startKey);
     res.json({ startPlayer });
+    if (analytics) analytics.soloStart().catch(() => console.error('analytics_solo_start_failed'));
   } catch (_) {
     res.status(503).json({ error: 'Practice unavailable right now.' });
   }
@@ -1109,6 +1129,13 @@ io.on('connection', async (socket) => {
 
 async function boot() {
   await accountStore.init();
+  if (analytics) {
+    try {
+      await analytics.init();
+      await analytics.prune();
+      setInterval(() => analytics && analytics.prune().catch(() => console.error('analytics_prune_failed')), 86400000).unref();
+    } catch (_) { console.error('analytics_initialization_failed'); analytics = null; }
+  }
   await friendStore.init();
   await rosterSync.init();
   if (usePostgres || process.env.NBA_ROSTER_SYNC === '1') {
